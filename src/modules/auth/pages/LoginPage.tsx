@@ -18,7 +18,7 @@ import { colors, duration, motion, radius, sizes, spacing } from "@/common/theme
 import { useAuthStore } from "../store/authStore";
 import { landingFor } from "../utils/landing";
 
-const logo = require("../../../../assets/images/logo.jpeg");
+const logo = require("../../../../assets/images/logo.png");
 
 export default function LoginPage() {
 	const t = useT();
@@ -207,7 +207,7 @@ const styles = StyleSheet.create({
 		...shadow("md"),
 	},
 	// The source image is wide with white margins; oversize it so the artwork fills the circle and the circle clips the blank edges.
-	logo: { width: "130%", height: "130%" },
+	logo: { width: "78%", height: "78%" },
 	sheet: {
 		flexGrow: 1,
 		marginTop: -radius.xl,

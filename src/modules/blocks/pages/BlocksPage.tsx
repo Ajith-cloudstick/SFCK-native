@@ -1,15 +1,14 @@
 import { useCallback, useMemo, useState } from "react";
-import { FlatList, LayoutAnimation, Pressable, RefreshControl, StyleSheet, View } from "react-native";
+import { LayoutAnimation, Pressable, RefreshControl, StyleSheet, View } from "react-native";
 
 import { Screen } from "@/common/components/layout/Screen";
+import { ScrollFadeList } from "@/common/components/layout/ScrollFadeList";
 import { useTabBarSpace } from "@/common/components/layout/TabBar";
 import { EmptyState } from "@/common/components/ui/EmptyState";
 import { FadeIn } from "@/common/components/ui/FadeIn";
-import { SegmentedControl } from "@/common/components/ui/SegmentedControl";
 import { Text } from "@/common/components/ui/Text";
 import { useT } from "@/common/i18n";
 import { borderWidth, colors, radius, sizes, spacing } from "@/common/theme/tokens";
-import { CentreHeader } from "@/modules/centre/components/CentreHeader";
 import { DayGate } from "@/modules/centre/components/DayGate";
 import { useSyncRefresh } from "@/modules/centre/hooks/useCentreSync";
 import type { DayBlock, Worker } from "@/modules/centre/types/centreDay";
@@ -20,23 +19,24 @@ import { BlockCard } from "../components/BlockCard";
 import { MusterRow } from "../components/MusterRow";
 import { MusterSheet } from "../components/MusterSheet";
 import { useAssign } from "../hooks/useAssign";
+import { useBlocksUi } from "../store/blocksUiStore";
 
 type Segment = "blocks" | "work";
 
-export default function BlocksPage() {
+export function BlocksPage({ segment }: { segment: Segment }) {
 	return (
-		<Screen header={<CentreHeader />}>
-			<DayGate>{(index) => <BlocksList index={index} />}</DayGate>
+		<Screen>
+			<DayGate>{(index) => <BlocksList index={index} segment={segment} />}</DayGate>
 		</Screen>
 	);
 }
 
-function BlocksList({ index }: { index: DayIndex }) {
+function BlocksList({ index, segment }: { index: DayIndex; segment: Segment }) {
+	const toolbarHeight = useBlocksUi((s) => s.toolbarHeight);
 	const t = useT();
 	const bottomSpace = useTabBarSpace();
 	const refresh = useSyncRefresh();
 	const { assignBlock, assignMuster } = useAssign();
-	const [segment, setSegment] = useState<Segment>("blocks");
 	const [showAll, setShowAll] = useState(false);
 	const [blockTarget, setBlockTarget] = useState<DayBlock | null>(null);
 	const [musterTarget, setMusterTarget] = useState<Worker | null>(null);
@@ -76,18 +76,8 @@ function BlocksList({ index }: { index: DayIndex }) {
 
 	return (
 		<FadeIn style={styles.flex}>
+			<View style={{ height: toolbarHeight }} />
 			<View style={styles.toolbar}>
-				<SegmentedControl
-					value={segment}
-					onChange={(next) => {
-						animate();
-						setSegment(next);
-					}}
-					options={[
-						{ value: "blocks", label: t("blocks.segmentBlocks") },
-						{ value: "work", label: t("blocks.segmentWork") },
-					]}
-				/>
 				{segment === "blocks" ? (
 					<View style={styles.summary}>
 						<View style={styles.summaryRow}>
@@ -108,7 +98,7 @@ function BlocksList({ index }: { index: DayIndex }) {
 			</View>
 
 			{segment === "blocks" ? (
-				<FlatList
+				<ScrollFadeList
 					{...listProps}
 					data={visibleBlocks}
 					keyExtractor={(item) => String(item.block_id)}
@@ -132,7 +122,7 @@ function BlocksList({ index }: { index: DayIndex }) {
 					}
 				/>
 			) : (
-				<FlatList
+				<ScrollFadeList
 					{...listProps}
 					data={workList}
 					keyExtractor={(item) => String(item.id)}
@@ -153,7 +143,7 @@ function Separator() {
 
 const styles = StyleSheet.create({
 	flex: { flex: 1 },
-	toolbar: { paddingHorizontal: spacing.lg, paddingTop: spacing.lg, paddingBottom: spacing.md, gap: spacing.md },
+	toolbar: { paddingHorizontal: spacing.lg, paddingBottom: spacing.md },
 	summary: { gap: spacing.sm },
 	summaryRow: { flexDirection: "row", justifyContent: "space-between", alignItems: "center" },
 	track: { height: sizes.progress / 2, borderRadius: radius.pill, backgroundColor: colors.border, overflow: "hidden" },

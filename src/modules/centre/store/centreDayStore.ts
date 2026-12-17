@@ -22,6 +22,34 @@ function dayKey(ccId: number, date: string): string {
 	return `day:${ccId}:${date}`;
 }
 
+// The centre's standing set-up (workers, blocks, duty timings, stock), kept apart from any one day so a day the phone never
+// loaded can still be started offline, however many days the phone has been out of signal
+function rosterKey(ccId: number): string {
+	return `roster:${ccId}`;
+}
+
+// Strips a pulled day down to its set-up: nothing marked, assigned or collected yet
+function toRoster(day: CentreDay): CentreDay {
+	return {
+		...day,
+		attendance: [],
+		assignments: [],
+		collections: [],
+		worker_requests: [],
+		blocks: day.blocks.map((b) => ({ ...b, tapper_present: false, assigned_to: null, assigned_name: null, assignment_id: null })),
+		stock: day.stock ? { ...day.stock, usage: [], items: day.stock.items.map((i) => ({ ...i, used_today: 0 })) } : undefined,
+	};
+}
+
+// The roster as the start of a new day. Moves of other days are dropped, because a worker's posting to another centre was
+// only known for the day that was pulled
+function rosterFor(roster: CentreDay, date: string): CentreDay {
+	const workers = roster.workers
+		.filter((w) => !w.moved_from || !w.moved_until || w.moved_until >= date)
+		.map((w) => (w.working_until && w.working_until < date ? { ...w, working_at: null, working_until: null } : w));
+	return { ...roster, date, workers };
+}
+
 type CentreDayState = {
 	ccId: number | null;
 	// null follows today's IST date; a past date is shown view only
@@ -35,6 +63,7 @@ type CentreDayState = {
 	open: (ccId: number) => Promise<void>;
 	selectDate: (date: string | null, userId: number) => Promise<void>;
 	pull: (userId: number) => Promise<void>;
+	rollover: () => Promise<void>;
 	bake: (pushed: PushedItem[]) => Promise<void>;
 	loadWorkNatures: (userId: number) => Promise<void>;
 	reset: () => void;
@@ -52,8 +81,21 @@ export const useCentreDayStore = create<CentreDayState>((set, get) => ({
 		if (get().ccId !== ccId) set({ ...initial, ccId, loading: true });
 		const date = viewDate(get());
 		const cached = await readCache<CentreDay>(dayKey(ccId, date)).catch(() => null);
-		if (get().ccId !== ccId || viewDate(get()) !== date || get().source === "server") return;
-		set({ serverDay: cached?.value ?? null, savedAt: cached?.updatedAt ?? null, source: cached ? "cache" : null, loading: !cached });
+		let value = cached?.value ?? null;
+		let savedAt = cached?.updatedAt ?? null;
+		if (cached && get().selectedDate === null) void writeCache(rosterKey(ccId), toRoster(cached.value)).catch(() => undefined);
+		// no day saved for today: start it from the roster, so attendance, blocks and collection work with no signal
+		if (!value && get().selectedDate === null) {
+			const roster = await readCache<CentreDay>(rosterKey(ccId)).catch(() => null);
+			if (roster) {
+				value = rosterFor(roster.value, date);
+				savedAt = roster.updatedAt;
+			}
+		}
+		if (get().ccId !== ccId || viewDate(get()) !== date) return;
+		const current = get().serverDay;
+		if (get().source === "server" && current?.date === date) return;
+		set({ serverDay: value, savedAt, source: value ? "cache" : null, loading: !value });
 	},
 	selectDate: async (date, userId) => {
 		const next = date === null || date >= istDate() ? null : date;
@@ -68,8 +110,10 @@ export const useCentreDayStore = create<CentreDayState>((set, get) => ({
 	pull: async (userId) => {
 		const ccId = get().ccId;
 		if (!ccId) return;
-		if (!get().serverDay) set({ loading: true });
 		const date = viewDate(get());
+		// the date moved on (the phone stayed open past midnight, or came back after days): switch to today's day first
+		if (get().serverDay?.date !== date) await get().open(ccId);
+		if (!get().serverDay) set({ loading: true });
 		try {
 			const held = get().serverDay?.date === date ? await readCache<string>(versionKey(ccId, date)).catch(() => null) : null;
 			const { data } = await pullCentreDay(userId, ccId, date, held?.value);
@@ -80,12 +124,19 @@ export const useCentreDayStore = create<CentreDayState>((set, get) => ({
 			}
 			const day = data.day;
 			const savedAt = await writeCache(dayKey(ccId, day.date), day).catch(() => new Date().toISOString());
+			if (get().selectedDate === null) await writeCache(rosterKey(ccId), toRoster(day)).catch(() => undefined);
 			await writeCache(versionKey(ccId, day.date), data.version).catch(() => undefined);
 			set({ serverDay: day, source: "server", savedAt, loading: false, error: null });
 		} catch (error) {
 			set({ loading: false, error: userMessage(error) });
 			throw error;
 		}
+	},
+	// Needs no signal: when today is a new date from the one on screen, open today's day from the cache or roster
+	rollover: async () => {
+		const { ccId, selectedDate, serverDay } = get();
+		if (!ccId || selectedDate !== null || !serverDay || serverDay.date === istDate()) return;
+		await get().open(ccId);
 	},
 	bake: async (pushed) => {
 		const { serverDay, ccId } = get();

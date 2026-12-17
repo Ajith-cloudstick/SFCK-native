@@ -42,3 +42,6 @@ yarn-error.*
 
 # local API address
 .env
+
+# local build output (APK/IPA from eas build --local)
+/build/

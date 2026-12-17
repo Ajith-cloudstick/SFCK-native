@@ -49,7 +49,8 @@ export type IconName =
 	| "check-circle"
 	| "credit-card"
 	| "printer"
-	| "upload-cloud";
+	| "upload-cloud"
+	| "download";
 
 type IconProps = {
 	name: IconName;

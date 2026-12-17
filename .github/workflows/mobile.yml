@@ -1,0 +1,323 @@
+# Mobile builds on GitHub's machines (`eas build --local`), so no EAS build credits are used.
+#
+# build + preview     The installable app (APK). It is published to the releases repo with a latest.json next to it, which
+#                     installed apps read (More -> App update) to offer the new build. This link always serves the newest APK:
+#                     https://github.com/Ajith-cloudstick/SFCK-native/releases/latest/download/sfck.apk
+# build + development A development-client APK for developers (needs Metro running). It is NOT published as a release and
+#                     never touches latest.json, so installed users are never offered it. Download it from the run page ->
+#                     Artifacts. It has the same app id as the real app, so installing it replaces the installed app (data stays).
+# ota-update          Publishes JS-only changes to installed apps (More -> App update), same as `npm run update:preview`.
+#
+# iPhone (platform ios / all) uploads a build to TestFlight. It needs `ascAppId` under submit.preview-testflight in eas.json
+# and Apple credentials set up once with `npx eas credentials -p ios`. It is off by default.
+#
+# Secrets and variables (repo Settings -> Secrets and variables -> Actions):
+#   EXPO_TOKEN        secret    Expo robot token
+#   RELEASES_TOKEN    secret    fine-grained token, Contents read and write on RELEASES_REPO
+#   TESTFLIGHT_URL    variable  public TestFlight link (only if iPhone builds are used)
+name: Mobile build
+run-name: ${{ inputs.action }} (${{ inputs.platform }}, ${{ inputs.profile }})
+
+on:
+  workflow_dispatch:
+    inputs:
+      action:
+        description: 'build = new APK (native changes / fresh installs). ota-update = in-app update only (JS changes)'
+        required: true
+        default: 'build'
+        type: choice
+        options:
+          - build
+          - ota-update
+      platform:
+        description: 'Platform to build (ignored for ota-update, which reaches both). Development builds are Android only'
+        required: true
+        default: 'android'
+        type: choice
+        options:
+          - android
+          - ios
+          - all
+      profile:
+        description: 'preview = the installable app (published, offered to installed apps). development = developer APK (run page -> Artifacts only)'
+        required: true
+        default: 'preview'
+        type: choice
+        options:
+          - preview
+          - development
+
+env:
+  # The repo the app reads latest.json from: RELEASES in src/common/utils/appUpdate.ts. It must be public for phones to read it.
+  RELEASES_REPO: Ajith-cloudstick/SFCK-native
+
+jobs:
+  # The run's title can't read files, so the version goes in each job's name (seen as soon as the run opens).
+  version:
+    name: Read version
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.read.outputs.version }}
+    steps:
+      - name: Checkout app.json
+        uses: actions/checkout@v4
+        with:
+          sparse-checkout: app.json
+          sparse-checkout-cone-mode: false
+      - name: Read version
+        id: read
+        run: echo "version=$(node -p "require('./app.json').expo.version")" >> "$GITHUB_OUTPUT"
+
+  ota-update:
+    needs: version
+    if: inputs.action == 'ota-update'
+    runs-on: ubuntu-latest
+    name: OTA update (preview channel) · v${{ needs.version.outputs.version }}
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+
+      - name: Setup EAS
+        uses: expo/expo-github-action@v8
+        with:
+          eas-version: latest
+          packager: npm
+          token: ${{ secrets.EXPO_TOKEN }}
+
+      - name: Install dependencies
+        run: npm ci
+
+      # Shown on the run's summary page: the number phones will see for this update.
+      - name: Release version
+        run: echo "::notice title=Release version::v$(node -p "require('./app.json').expo.version") (runtime $(node -p "require('./app.json').expo.runtimeVersion"))"
+
+      - name: Publish update
+        run: npm run update:preview -- --non-interactive
+
+  android:
+    needs: version
+    if: inputs.action == 'build' && (inputs.platform == 'all' || inputs.platform == 'android')
+    runs-on: ubuntu-latest
+    name: Build (Android ${{ inputs.profile }}) · v${{ needs.version.outputs.version }}
+    env:
+      # 64-bit ARM only: every phone sold since ~2017. Skipping the other three CPU types cuts the C++ compile
+      # (the slowest part) and disk use by about three quarters.
+      ORG_GRADLE_PROJECT_reactNativeArchitectures: arm64-v8a
+      GRADLE_OPTS: -Dorg.gradle.jvmargs="-Xmx4g -XX:MaxMetaspaceSize=1g" -Dorg.gradle.parallel=true -Dorg.gradle.caching=true
+    steps:
+      # The runner has ~14 GB free; a React Native build needs more. These preinstalled tools aren't used here.
+      - name: Free disk space
+        run: |
+          df -h /
+          sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/.ghcup /usr/local/share/boost /usr/share/swift \
+            /opt/hostedtoolcache/CodeQL /opt/hostedtoolcache/go /opt/hostedtoolcache/PyPy /opt/hostedtoolcache/Ruby \
+            /usr/local/share/powershell /usr/local/share/chromium /usr/local/share/vcpkg /usr/share/miniconda \
+            /usr/local/julia* /opt/microsoft /opt/google /opt/az /usr/lib/jvm/*-8-* /usr/lib/jvm/*-11-*
+          sudo docker system prune --all --force > /dev/null 2>&1 || true
+          df -h /
+
+      # The build itself runs on the runner's second, much larger disk (/mnt): a development build (debug native code for
+      # every library) can outgrow the main disk ("Disk quota exceeded").
+      - name: Build on the large disk
+        run: |
+          # A folder the build owns, with the work folder inside it: EAS deletes the work folder when done, which
+          # Linux refuses for a folder directly under /mnt ("EACCES: permission denied, rmdir").
+          sudo mkdir -p /mnt/eas
+          sudo chown "$USER" /mnt/eas
+          echo "EAS_LOCAL_BUILD_WORKINGDIR=/mnt/eas/work" >> "$GITHUB_ENV"
+          df -h /mnt
+
+      # Fails in seconds instead of after the ~25-minute build: creates and deletes a draft release with RELEASES_TOKEN.
+      # Only a preview build is published, so only a preview build needs the token.
+      - name: Check the release token
+        if: inputs.profile == 'preview'
+        env:
+          TOKEN: ${{ secrets.RELEASES_TOKEN }}
+        run: |
+          if [ -z "${TOKEN}" ]; then
+            echo "::error::The RELEASES_TOKEN secret is empty or missing in this repo (Settings → Secrets and variables → Actions → Repository secrets)."
+            exit 1
+          fi
+          api="https://api.github.com/repos/${RELEASES_REPO}/releases"
+          auth=(-H "Authorization: Bearer ${TOKEN}" -H "Accept: application/vnd.github+json" -H "X-GitHub-Api-Version: 2022-11-28")
+          tag="token-check-${GITHUB_RUN_ID}"
+          code=$(curl -s -o check.json -w '%{http_code}' -X POST "${auth[@]}" "$api" -d "{\"tag_name\":\"${tag}\",\"name\":\"token check\",\"draft\":true}")
+          echo "GitHub answered HTTP ${code}: $(jq -c '{message, errors}' check.json 2>/dev/null || cat check.json)"
+          if [ "${code}" != "201" ]; then
+            echo "::error::RELEASES_TOKEN can't create releases in ${RELEASES_REPO} (HTTP ${code}: $(jq -r .message check.json 2>/dev/null)). 401 = token wrong or expired; 403 = token lacks 'Contents: Read and write' on ${RELEASES_REPO}; 404 = token can't see ${RELEASES_REPO}."
+            exit 1
+          fi
+          # Remove the test draft; a failure here doesn't block the build.
+          curl -s -o /dev/null -X DELETE "${auth[@]}" "$api/$(jq -r .id check.json)" || true
+          echo "RELEASES_TOKEN can publish to ${RELEASES_REPO}"
+
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+
+      - name: Setup Java
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+
+      - name: Setup EAS
+        uses: expo/expo-github-action@v8
+        with:
+          eas-version: latest
+          packager: npm
+          token: ${{ secrets.EXPO_TOKEN }}
+
+      # Gradle's downloaded libraries and build cache survive between runs, so later builds skip re-downloading them.
+      - name: Cache Gradle
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+          key: gradle-${{ runner.os }}-${{ hashFiles('package-lock.json', 'app.json') }}
+          restore-keys: gradle-${{ runner.os }}-
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Read release version
+        id: version
+        run: echo "version=$(node -p "require('./app.json').expo.version")" >> "$GITHUB_OUTPUT"
+      - name: Show release version
+        run: echo "::notice title=Release version::v${{ steps.version.outputs.version }}"
+
+      - name: Build APK
+        if: inputs.profile == 'preview'
+        run: eas build --local -p android --profile preview --non-interactive --output build/sfck.apk
+
+      # A development client: opens the app from the developer's Metro (npx expo start --dev-client). Kept on the run page
+      # only, never published as a release.
+      - name: Build development APK
+        if: inputs.profile == 'development'
+        run: eas build --local -p android --profile development --non-interactive --output build/sfck-dev.apk
+
+      - name: Keep the development APK
+        if: inputs.profile == 'development'
+        uses: actions/upload-artifact@v4
+        with:
+          name: sfck-dev-apk
+          path: build/sfck-dev.apk
+          retention-days: 30
+
+      # Read by installed apps: a higher runtimeVersion means OTA can't reach them, so the app offers this build
+      # (Android: the APK link; iPhone: the TestFlight link from the TESTFLIGHT_URL repository variable).
+      - name: Write latest.json
+        if: inputs.profile == 'preview'
+        run: |
+          node -e "
+            const { expo } = require('./app.json');
+            const latest = {
+              version: expo.version,
+              runtimeVersion: expo.runtimeVersion,
+              android: 'https://github.com/${{ env.RELEASES_REPO }}/releases/latest/download/sfck.apk',
+              ios: process.env.TESTFLIGHT_URL || '',
+            };
+            require('fs').writeFileSync('build/latest.json', JSON.stringify(latest, null, 2));
+            console.log(latest);
+          "
+        env:
+          TESTFLIGHT_URL: ${{ vars.TESTFLIGHT_URL }}
+
+      # Saved before publishing, so a failed upload never loses the build (download it from the run's Artifacts).
+      - name: Keep the APK
+        if: inputs.profile == 'preview'
+        uses: actions/upload-artifact@v4
+        with:
+          name: sfck-apk
+          path: |
+            build/sfck.apk
+            build/latest.json
+          retention-days: 30
+
+      - name: Publish to the releases repo
+        if: inputs.profile == 'preview'
+        uses: softprops/action-gh-release@v2
+        with:
+          repository: ${{ env.RELEASES_REPO }}
+          token: ${{ secrets.RELEASES_TOKEN }}
+          tag_name: v${{ steps.version.outputs.version }}
+          name: SFCK v${{ steps.version.outputs.version }}
+          body: |
+            Android: download `sfck.apk` below and install it.
+            Already installed? Use More → App update inside the app.
+          files: |
+            build/sfck.apk
+            build/latest.json
+          make_latest: true
+          overwrite_files: true
+
+  ios:
+    needs: version
+    # TestFlight is for the preview app only: there is no iPhone development profile.
+    if: inputs.action == 'build' && inputs.profile == 'preview' && (inputs.platform == 'all' || inputs.platform == 'ios')
+    runs-on: macos-latest
+    name: Build (iPhone → TestFlight) · v${{ needs.version.outputs.version }}
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Setup Xcode
+        uses: maxim-lobanov/setup-xcode@v1
+        with:
+          xcode-version: latest-stable
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+
+      - name: Setup EAS
+        uses: expo/expo-github-action@v8
+        with:
+          eas-version: latest
+          packager: npm
+          token: ${{ secrets.EXPO_TOKEN }}
+
+      - name: Install dependencies
+        run: npm ci
+
+      # pod install downloads React Native's prebuilt core (about 30 MB) with curl; a dropped HTTP/2 stream once failed
+      # a build. Retry downloads, over HTTP/1.1.
+      - name: Retry downloads
+        run: |
+          cat > ~/.curlrc <<'EOF'
+          --http1.1
+          --retry 5
+          --retry-delay 5
+          --retry-all-errors
+          --connect-timeout 30
+          EOF
+          sed -i '' 's/^[[:space:]]*//' ~/.curlrc
+          cat ~/.curlrc
+
+      # Signing (distribution certificate, App Store profile) comes from EAS: set up once with `npx eas credentials -p ios`.
+      - name: Build IPA
+        run: eas build --local -p ios --profile preview-testflight --non-interactive --output build/sfck.ipa
+
+      - name: Upload to TestFlight
+        run: eas submit -p ios --profile preview-testflight --path build/sfck.ipa --non-interactive
+
+      - name: Keep the IPA
+        uses: actions/upload-artifact@v4
+        with:
+          name: sfck-ipa
+          path: build/sfck.ipa
+          retention-days: 30

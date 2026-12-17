@@ -1,14 +1,14 @@
 import { useCallback, useMemo, useState } from "react";
-import { FlatList, RefreshControl, StyleSheet, View } from "react-native";
+import { RefreshControl, StyleSheet, View } from "react-native";
 
 import { Screen } from "@/common/components/layout/Screen";
+import { ScrollFadeList } from "@/common/components/layout/ScrollFadeList";
 import { SectionTitle } from "@/common/components/layout/SectionTitle";
 import { useTabBarSpace } from "@/common/components/layout/TabBar";
 import { EmptyState } from "@/common/components/ui/EmptyState";
 import { showToast } from "@/common/hooks/useToast";
 import { useT } from "@/common/i18n";
 import { colors, spacing } from "@/common/theme/tokens";
-import { CentreHeader } from "@/modules/centre/components/CentreHeader";
 import { DayGate } from "@/modules/centre/components/DayGate";
 import { useSyncRefresh } from "@/modules/centre/hooks/useCentreSync";
 import { isPastDay } from "@/modules/centre/store/centreDayStore";
@@ -23,9 +23,9 @@ import { TapperRow } from "../components/TapperRow";
 import { sumCollections } from "../utils/collectionMath";
 import { shareWeightSlip } from "../utils/weightSlip";
 
-export default function CollectionPage() {
+export function CollectionPage() {
 	return (
-		<Screen header={<CentreHeader />}>
+		<Screen>
 			<DayGate>{(index) => <CollectionList index={index} />}</DayGate>
 		</Screen>
 	);
@@ -99,7 +99,7 @@ function CollectionList({ index }: { index: DayIndex }) {
 
 	return (
 		<>
-			<FlatList
+			<ScrollFadeList
 				showsVerticalScrollIndicator={false}
 				data={tappers}
 				keyExtractor={(w) => String(w.id)}
