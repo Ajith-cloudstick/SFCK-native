@@ -1,8 +1,9 @@
 import { useRouter } from "expo-router";
 import { useCallback } from "react";
-import { FlatList, RefreshControl, StyleSheet, View } from "react-native";
+import { RefreshControl, StyleSheet, View } from "react-native";
 
 import { Screen } from "@/common/components/layout/Screen";
+import { ScrollFadeList } from "@/common/components/layout/ScrollFadeList";
 import { SectionTitle } from "@/common/components/layout/SectionTitle";
 import { useTabBarSpace } from "@/common/components/layout/TabBar";
 import { Card } from "@/common/components/ui/Card";
@@ -13,7 +14,6 @@ import { useT } from "@/common/i18n";
 import { useSyncStore } from "@/common/sync/syncStore";
 import { borderWidth, colors, radius, sizes, spacing } from "@/common/theme/tokens";
 import { istClock } from "@/common/utils/ist";
-import { CentreHeader } from "@/modules/centre/components/CentreHeader";
 import { DayGate } from "@/modules/centre/components/DayGate";
 import { useSyncRefresh } from "@/modules/centre/hooks/useCentreSync";
 import { useCentreDayStore } from "@/modules/centre/store/centreDayStore";
@@ -25,9 +25,9 @@ import { StatTile } from "../components/StatTile";
 import { useTodaySummary } from "../store/useTodaySummary";
 import type { PendingItem } from "../types/today";
 
-export default function TodayPage() {
+export function TodayPage() {
 	return (
-		<Screen header={<CentreHeader />}>
+		<Screen>
 			<DayGate>{(index) => <TodayContent index={index} />}</DayGate>
 		</Screen>
 	);
@@ -90,7 +90,7 @@ function TodayContent({ index }: { index: DayIndex }) {
 	);
 
 	return (
-		<FlatList
+		<ScrollFadeList
 			showsVerticalScrollIndicator={false}
 			data={summary.pending}
 			keyExtractor={(item) => item.id}

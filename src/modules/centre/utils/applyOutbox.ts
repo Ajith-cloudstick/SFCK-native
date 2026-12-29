@@ -9,6 +9,7 @@ import type {
 	CentreStock,
 	ChemicalUsagePayload,
 	CollectionPayload,
+	HalfDayPayload,
 	MusterAssignmentPayload,
 	RequisitionPayload,
 	RequisitionReceivePayload,
@@ -30,10 +31,17 @@ function applyAttendance(day: CentreDay, item: OutboxItem, id: number): CentreDa
 	const employeeId = num(p.employee_id);
 	const deviceTime = str(p.device_time);
 	if (employeeId === null || !deviceTime || istDate(new Date(deviceTime)) !== day.date) return day;
-	if (day.attendance.some((a) => a.employee_id === employeeId && !a.is_double_duty)) return day;
 	const worker = day.workers.find((w) => w.id === employeeId);
 	if (!worker) return day;
 	const duty = dutyTypeOf(worker);
+	// double duty: needs a present normal attendance, one per day, always waits for the Estate Manager
+	if (p.is_double_duty) {
+		const mine = day.attendance.filter((a) => a.employee_id === employeeId);
+		if (!mine.some((a) => !a.is_double_duty && a.status === "present") || mine.some((a) => a.is_double_duty)) return day;
+		const extra = { id, client_uuid: item.clientUuid, date: day.date, employee_id: employeeId, cc_id: day.centre.id, duty_type: duty, status: "pending" as const, is_late: false, is_double_duty: true, check_in: deviceTime, source: "mobile" };
+		return { ...day, attendance: [...day.attendance, extra] };
+	}
+	if (day.attendance.some((a) => a.employee_id === employeeId && !a.is_double_duty)) return day;
 	const arrival = classifyArrival(timingFor(day, duty), new Date(deviceTime));
 	if (arrival.blocked) return day;
 	const record = {
@@ -50,6 +58,17 @@ function applyAttendance(day: CentreDay, item: OutboxItem, id: number): CentreDa
 		source: "mobile",
 	};
 	return { ...day, attendance: [...day.attendance, record] };
+}
+
+function applyHalfDay(day: CentreDay, item: OutboxItem): CentreDay {
+	const p = item.payload as Partial<HalfDayPayload>;
+	const employeeId = num(p.employee_id);
+	if (employeeId === null || str(p.date) !== day.date) return day;
+	const halfDay = p.half_day === true;
+	const coveredBy = halfDay ? num(p.covered_by) : null;
+	const coveredName = coveredBy === null ? null : (day.workers.find((w) => w.id === coveredBy)?.name ?? null);
+	const attendance = day.attendance.map((a) => (a.employee_id === employeeId && !a.is_double_duty && a.status === "present" ? { ...a, is_half_day: halfDay, covered_by: coveredBy, covered_by_name: coveredName } : a));
+	return { ...day, attendance };
 }
 
 function applyAssignment(day: CentreDay, item: OutboxItem, id: number): CentreDay {
@@ -83,7 +102,8 @@ function applyCollection(day: CentreDay, item: OutboxItem, id: number): CentreDa
 	const latex = num(p.latex_kg) ?? 0;
 	const drc = num(p.sample_drc) ?? 0;
 	const scrap = num(p.scrap_kg) ?? 0;
-	const dry = computeDry(latex, drc, scrap, day.scrap_drc_percent);
+	const scrapShare = (num(p.scrap_drc) ?? 0) > 0 ? (num(p.scrap_drc) as number) : day.scrap_drc_percent;
+	const dry = computeDry(latex, drc, scrap, scrapShare);
 	const collection = {
 		id,
 		client_uuid: item.clientUuid,
@@ -92,7 +112,7 @@ function applyCollection(day: CentreDay, item: OutboxItem, id: number): CentreDa
 		latex_kg: latex,
 		sample_drc: drc,
 		scrap_kg: scrap,
-		scrap_drc_percent: day.scrap_drc_percent,
+		scrap_drc_percent: scrapShare,
 		dry_latex: dry.dryLatex,
 		dry_scrap: dry.dryScrap,
 		total_dry: dry.totalDry,
@@ -199,6 +219,8 @@ export function applyItem(day: CentreDay, item: OutboxItem, id = 0): CentreDay {
 	switch (item.type) {
 		case "attendance":
 			return seen(day.attendance) ? day : applyAttendance(day, item, id);
+		case "half_day":
+			return applyHalfDay(day, item);
 		case "assignment":
 			return seen(day.assignments) ? day : applyAssignment(day, item, id);
 		case "collection":

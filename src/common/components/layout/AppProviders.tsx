@@ -8,6 +8,7 @@ import { useEffect } from "react";
 import { StyleSheet, View } from "react-native";
 import { SafeAreaProvider } from "react-native-safe-area-context";
 
+import { SplashOverlay } from "@/common/components/layout/SplashOverlay";
 import { Toast } from "@/common/components/ui/Toast";
 import { colors } from "@/common/theme/tokens";
 
@@ -33,6 +34,7 @@ export function AppProviders({ ready: appReady = true, children }: AppProvidersP
 			<View style={styles.root}>
 				{children}
 				<Toast />
+				<SplashOverlay />
 			</View>
 		</SafeAreaProvider>
 	);

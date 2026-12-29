@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
+import { AppState } from "react-native";
 
 import { startSync, syncNow } from "@/common/sync/syncEngine";
 
@@ -11,11 +12,20 @@ export function useCentreSync(userId: number | null, ccId: number | null) {
 		const store = useCentreDayStore.getState();
 		void store.open(ccId);
 		void store.loadWorkNatures(userId);
-		return startSync({
+		// a new day starts at midnight whether or not there is signal, so check it on its own timer and when the app wakes
+		const rollover = () => void useCentreDayStore.getState().rollover();
+		const timer = setInterval(rollover, 30000);
+		const appState = AppState.addEventListener("change", (status) => status === "active" && rollover());
+		const stopSync = startSync({
 			getUserId: () => userId,
 			pull: () => useCentreDayStore.getState().pull(userId),
 			onPushed: (pushed) => useCentreDayStore.getState().bake(pushed),
 		});
+		return () => {
+			clearInterval(timer);
+			appState.remove();
+			stopSync();
+		};
 	}, [userId, ccId]);
 }
 

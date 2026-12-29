@@ -78,10 +78,45 @@ Always make sure the latest code is committed and pushed before taking a build:
 git status
 git add .
 git commit -m "Build ready changes"
-git push origin main
+git push origin <your-branch>
 ```
 
-Confirm the latest commit is visible on GitHub before triggering an EAS build, and confirm you're on the correct branch (`main`).
+Confirm the latest commit is visible on GitHub before triggering a build, and that you're building the branch you mean to. GitHub Actions builds the branch you pick when you press **Run workflow**.
+
+## Releasing and in-app updates
+
+The app is **not** published on Google Play or the App Store. Users install it once from an APK link; after that every new version reaches them inside the app, from **More → App update**. The app also checks by itself after sign-in, and again when it returns to the foreground (at most every 5 minutes).
+
+The version users see is `expo.version` in `app.json`. **Raise it on every release**: the app only offers a version higher than the one it runs.
+
+| What changed | Release | What users do |
+|---|---|---|
+| JavaScript only: screens, design, text, bug fixes, API calls | Raise `expo.version`, then run `npm run update:preview` (or GitHub Actions → **Mobile build** → `ota-update`) | Tap **Download**, then **Restart** |
+| Native: a new native library, permission, icon, splash or Expo SDK | Raise `runtimeVersion` **and** `expo.version`, then GitHub Actions → **Mobile build** → `build`, `android`, `preview` | Tap **Download**, then **Install**; Android asks "Update this app?" and the data stays |
+
+Rules:
+- Never run a bare `eas update`. `npm run update:preview` copies the profile's env into the update; a bare one can leave phones on the wrong setup.
+- Raise `runtimeVersion` for any native change. An update that needs a native module the installed app lacks will crash it.
+- Only `preview` builds are offered to users. Do not build `production`: it is set up for the stores, which this app does not use.
+
+### Building the APK and a development build
+
+GitHub Actions → **Mobile build** → **Run workflow**:
+
+| action | platform | profile | Result |
+|---|---|---|---|
+| `build` | `android` | `preview` | The installable APK, published to this repo's Releases with a `latest.json`. Share `https://github.com/Ajith-cloudstick/SFCK-native/releases/latest/download/sfck.apk` once. Installed apps then offer it themselves. |
+| `build` | `android` | `development` | A development-client APK for developers. Download it from the run page → **Artifacts** (`sfck-dev-apk`). It is **not** published, so users are never offered it. Start the app with `npx expo start --dev-client`. It has the same app id as the real app, so installing it replaces the installed app (the data stays). |
+| `ota-update` | any | any | The in-app update only (same as `npm run update:preview`). |
+| `build` | `ios` or `all` | `preview` | A TestFlight build. Off by default; see below. |
+
+One-time setup in this repo's **Settings → Secrets and variables → Actions**:
+- Secret `EXPO_TOKEN`: an Expo robot token.
+- Secret `RELEASES_TOKEN`: a fine-grained token with Contents read and write on this repo.
+- The repo must be **public**, or the phones cannot read `latest.json`. If it must stay private, move the APK and `latest.json` to a separate public releases repo and change `RELEASES` in `src/common/utils/appUpdate.ts` and `RELEASES_REPO` in `.github/workflows/mobile.yml` to match.
+- iPhone only: variable `TESTFLIGHT_URL` (the public TestFlight link), `ascAppId` under `submit.preview-testflight` in `eas.json`, and Apple credentials from `npx eas credentials -p ios`.
+
+Test an update on a real installed build: updates do not run in Expo Go or a development client. Install version 1.0.0, publish 1.0.1 with `npm run update:preview`, then open the app and check **More → App update**.
 
 ## Step 5 — Login to Expo/EAS
 
@@ -118,7 +153,9 @@ eas build --platform ios --profile preview
 
 ## Step 8 — Production Build
 
-Use for App Store / Play Store submission or client-facing releases:
+> **Not used for SFCK.** The app is not published on the stores; releases go out as APK + in-app updates (see "Releasing and in-app updates" above). Steps 8, 10 and 11 stay here only in case that changes.
+
+Use for App Store / Play Store submission:
 
 ```
 eas build --platform android --profile production
@@ -162,7 +199,7 @@ In [App Store Connect](https://appstoreconnect.apple.com):
 
 ## Final Checklist Before a Production Build
 
-- [ ] On the correct branch (`main`) with the latest code pulled
+- [ ] On the branch you mean to release, with the latest code pulled
 - [ ] All changes committed and pushed to GitHub
 - [ ] Expo login successful (`eas login`)
 - [ ] Correct build profile selected (`development` / `preview` / `production`)
